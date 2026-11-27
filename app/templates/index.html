@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230ea5e9'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='16' font-family='sans-serif' font-weight='900' fill='%2306101f'%3EM%3C/text%3E%3C/svg%3E" />
+    <title>冰山单撮合演练台</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">M</div>
+        <div>
+          <h1>Flask 撮合演练台</h1>
+          <p>合成单一标的订单 · 价格优先 / 同价 FIFO · 冰山补量排队 · FOK 原子成交</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="health-pill" class="pill pill-muted">检查服务中…</span>
+        <button id="refresh-btn" class="btn btn-ghost" type="button">刷新状态</button>
+        <button id="reset-btn" class="btn btn-danger-ghost" type="button">清空重置</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="left-column">
+        <section class="card">
+          <div class="card-header">
+            <h2>提交限价订单</h2>
+            <span class="tag">正整数价格 / 数量</span>
+          </div>
+
+          <form id="order-form" class="form">
+            <div class="field-grid">
+              <label class="field">
+                <span>方向</span>
+                <select id="side" name="side">
+                  <option value="buy">买入 BUY</option>
+                  <option value="sell">卖出 SELL</option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span>订单类型</span>
+                <select id="order-type" name="order_type">
+                  <option value="limit">普通限价</option>
+                  <option value="iceberg">冰山单</option>
+                  <option value="fok">全成或撤 FOK</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="field-grid">
+              <label class="field">
+                <span>价格（正整数）</span>
+                <input id="price" name="price" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 100" required />
+              </label>
+              <label class="field">
+                <span>总数量（正整数）</span>
+                <input id="quantity" name="quantity" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 30" required />
+              </label>
+            </div>
+
+            <div id="display-field" class="field hidden">
+              <span>单次展示量（正整数，≤ 总量）</span>
+              <input id="display-quantity" name="display_quantity" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 10" />
+              <small>展示份额耗尽后补一份，并转到同价队列尾部。</small>
+            </div>
+
+            <label class="field">
+              <span>自定义单号（可选，便于观察）</span>
+              <input id="client-order-id" name="client_order_id" type="text" maxlength="64" placeholder="例如 S-ICE" />
+            </label>
+
+            <div id="form-hint" class="form-hint">普通限价单未成交部分会按当前队列顺序入簿。</div>
+            <div id="form-error" class="alert alert-error hidden" role="alert"></div>
+            <div id="form-success" class="alert alert-success hidden" role="status"></div>
+
+            <button id="submit-btn" class="btn btn-primary btn-block" type="submit">提交订单并撮合</button>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>网页样例剧本</h2>
+            <span class="tag tag-accent">可一键跑通</span>
+          </div>
+          <div id="scenario-list" class="scenario-list">
+            <div class="empty-inline">样例加载中…</div>
+          </div>
+        </section>
+
+        <section class="card rules-card">
+          <div class="card-header"><h2>撮合规则</h2></div>
+          <ol class="rules">
+            <li>价格优先：买单先吃最低卖价，卖单先吃最高买价。</li>
+            <li>同价按入队先后 FIFO；成交价格取对手挂单价。</li>
+            <li>冰山当前展示量吃完后补量，订单排到同价队尾；当前来单继续撮合下一档/下一位。</li>
+            <li>FOK 先检查限价内总量（含冰山隐藏余量）；凑不齐则不产生成交、不改挂单余量和队列。</li>
+          </ol>
+        </section>
+      </aside>
+
+      <section class="center-column">
+        <section class="stats-grid">
+          <div class="stat-card">
+            <span>最优买价</span>
+            <strong id="stat-best-bid" class="buy-text">—</strong>
+          </div>
+          <div class="stat-card">
+            <span>最优卖价</span>
+            <strong id="stat-best-ask" class="sell-text">—</strong>
+          </div>
+          <div class="stat-card">
+            <span>价差</span>
+            <strong id="stat-spread">—</strong>
+          </div>
+          <div class="stat-card">
+            <span>成交笔数</span>
+            <strong id="stat-trades">0</strong>
+          </div>
+          <div class="stat-card">
+            <span>在簿订单</span>
+            <strong id="stat-open">0</strong>
+          </div>
+          <div class="stat-card">
+            <span>订单总数</span>
+            <strong id="stat-orders">0</strong>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>成交明细</h2>
+            <span class="muted">按发生顺序；价格为对手挂单价</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>成交号</th>
+                  <th>买单号</th>
+                  <th>卖单号</th>
+                  <th class="num">价格</th>
+                  <th class="num">数量</th>
+                  <th>吃单方</th>
+                </tr>
+              </thead>
+              <tbody id="trades-body">
+                <tr><td colspan="6" class="empty-row">暂无成交。运行样例或提交订单开始撮合。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>订单与余量</h2>
+            <span class="muted">FOK 失败会显示 cancelled，但不会进入盘口队列</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>单号</th>
+                  <th>方向</th>
+                  <th>类型</th>
+                  <th class="num">价格</th>
+                  <th class="num">总量</th>
+                  <th class="num">已成</th>
+                  <th class="num">剩余（显/藏）</th>
+                  <th>状态</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="orders-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <aside class="right-column">
+        <section class="card book-card">
+          <div class="card-header">
+            <h2>盘口各档可见队列</h2>
+            <button id="refresh-book" class="icon-btn" type="button" title="刷新盘口">↻</button>
+          </div>
+
+          <div class="book-section">
+            <div class="book-label sell-text">卖盘 ASKS（低价优先）</div>
+            <div id="asks-levels" class="levels"></div>
+          </div>
+
+          <div class="spread-bar" id="book-spread">—</div>
+
+          <div class="book-section">
+            <div class="book-label buy-text">买盘 BIDS（高价优先）</div>
+            <div id="bids-levels" class="levels"></div>
+          </div>
+        </section>
+
+        <section class="card events-card">
+          <div class="card-header">
+            <h2>撮合 / 补量事件</h2>
+            <span class="tag tag-muted">最近事件</span>
+          </div>
+          <div id="events-list" class="events-list"></div>
+        </section>
+      </aside>
+    </main>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+  </body>
+</html>
