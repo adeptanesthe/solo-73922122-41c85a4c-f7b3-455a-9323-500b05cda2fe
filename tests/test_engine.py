@@ -188,6 +188,64 @@ class EngineTestCase(unittest.TestCase):
         self.assertEqual(self.level_ids("sell", 100), ["S-2"])
         self.assertEqual(self.engine.orders["S-1"].status, "cancelled")
 
+    def test_values_beyond_javascript_safe_integer_keep_exact_digits(self):
+        big = 9007199254740993  # 2^53 + 1, not representable as a JS Number
+        bigger = 9007199254740999
+
+        # The web form submits decimal strings so no Number rounding occurs.
+        result = self.submit(
+            cid="BIG",
+            side="sell",
+            order_type="iceberg",
+            price=str(big),
+            quantity=str(bigger),
+            display_quantity=str(big),
+        )
+        order = result["order"]
+        self.assertEqual(order["price"], big)
+        self.assertEqual(order["quantity"], bigger)
+        self.assertEqual(order["display_quantity"], big)
+        self.assertEqual(order["visible_quantity"], big)
+
+        level = self.engine.snapshot()["book"]["asks"][0]
+        self.assertEqual(level["price"], big)
+        self.assertEqual(level["visible_quantity"], big)
+
+    def test_big_fok_failure_and_success_preserve_exact_quantities(self):
+        big = 9007199254740993
+        small = 10
+        # Resting iceberg sell order whose total quantity exceeds the JS safe
+        # range; a small peak keeps the number of individual fills bounded.
+        self.submit(
+            cid="S-BIG",
+            side="sell",
+            order_type="iceberg",
+            price=big,
+            quantity=str(big),
+            display_quantity=str(small),
+        )
+
+        before_book = self.engine.snapshot()["book"]
+        before_trades = len(self.engine.trades)
+
+        # Asking for more than available kills the FOK without touching the book.
+        failed = self.submit(
+            cid="B-BIG-FAIL", side="buy", order_type="fok", price=big, quantity=str(big + 1)
+        )
+        self.assertTrue(failed["fok_cancelled"])
+        self.assertEqual(self.engine.orders["B-BIG-FAIL"].status, "cancelled")
+        self.assertEqual(len(self.engine.trades), before_trades)
+        self.assertEqual(self.engine.snapshot()["book"], before_book)
+        self.assertEqual(self.engine.orders["S-BIG"].remaining_quantity, big)
+
+        # A small fill still crosses at the big-integer price and the maker's
+        # remainder stays an exact big integer (no float/Number rounding).
+        fill = self.submit(cid="B-BIG-OK", side="buy", order_type="fok", price=big, quantity=small)
+        self.assertTrue(fill["filled"])
+        self.assertEqual(self.engine.trades[-1].price, big)
+        self.assertEqual(self.engine.trades[-1].quantity, small)
+        self.assertEqual(self.engine.orders["S-BIG"].remaining_quantity, big - small)
+
 
 if __name__ == "__main__":
     unittest.main()

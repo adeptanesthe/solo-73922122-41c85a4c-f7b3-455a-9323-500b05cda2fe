@@ -3,13 +3,54 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, g, has_request_context, jsonify, render_template, request
+from flask.json.provider import DefaultJSONProvider
 
 from .engine import ApiError, MatchingEngine
 from .scenarios import SCENARIOS, run_scenario
 
 
+# JavaScript Number can only represent integers in [-2^53+1, 2^53-1] exactly.
+JS_SAFE_INTEGER_MAX = 2**53 - 1
+JS_SAFE_INTEGER_MIN = -(2**53 - 1)
+
 engine = MatchingEngine()
+
+
+def _stringify_unsafe_integers(value: Any) -> Any:
+    """Recursively render integers outside the JavaScript safe range as
+    decimal strings so the browser never rounds them through ``Number``.
+
+    ``bool`` is deliberately checked first because it is a subclass of ``int``.
+    Everything that is already JSON-safe (strings, floats, None, ...) is left
+    untouched, so safe-range integers keep their numeric JSON type.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if value > JS_SAFE_INTEGER_MAX or value < JS_SAFE_INTEGER_MIN:
+            return str(value)
+        return value
+    if isinstance(value, dict):
+        return {key: _stringify_unsafe_integers(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_stringify_unsafe_integers(item) for item in value]
+    return value
+
+
+class IntegerSafeJSONProvider(DefaultJSONProvider):
+    """JSON provider with a per-request big-integer encoding.
+
+    When the request opts in via ``?bigint=string`` or the
+    ``X-BigInt: string`` header, integers beyond the JavaScript safe range
+    are serialized as decimal strings for the browser UI.  Without the
+    opt-in, responses keep their historical numeric field types.
+    """
+
+    def dumps(self, obj: Any, **kwargs: Any) -> str:
+        if has_request_context() and g.get("bigint_as_string"):
+            obj = _stringify_unsafe_integers(obj)
+        return super().dumps(obj, **kwargs)
 
 
 def create_app() -> Flask:
@@ -18,7 +59,17 @@ def create_app() -> Flask:
         template_folder="templates",
         static_folder="static",
     )
+    # Per-request big-integer encoding (Flask 3.x exposes the provider as
+    # ``app.json``; assigning an instance works across 3.0 and 3.1).
+    app.json = IntegerSafeJSONProvider(app)
     app.config["JSON_SORT_KEYS"] = False
+
+    @app.before_request
+    def negotiate_integer_encoding() -> None:
+        g.bigint_as_string = (
+            request.args.get("bigint", "").strip().lower() == "string"
+            or request.headers.get("X-BigInt", "").strip().lower() == "string"
+        )
 
     @app.get("/")
     def index() -> str:

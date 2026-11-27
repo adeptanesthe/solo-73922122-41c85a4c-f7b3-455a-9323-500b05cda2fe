@@ -28,8 +28,39 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Read an arbitrary-precision positive integer from a text input.  The value
+// is validated with BigInt instead of Number so integers above
+// Number.MAX_SAFE_INTEGER (2^53 - 1) are never rounded.  On success the
+// normalized decimal string is returned, matching what the engine accepts.
+function readPositiveInteger(input, label) {
+  const text = input.value.trim().replace(/,/g, "");
+  if (!/^[0-9]+$/.test(text)) {
+    throw new Error(`${label}必须是正整数`);
+  }
+  let value;
+  try {
+    value = BigInt(text);
+  } catch (_error) {
+    throw new Error(`${label}必须是正整数`);
+  }
+  if (value <= 0n) {
+    throw new Error(`${label}必须大于 0`);
+  }
+  return value.toString();
+}
+
+// Subtract two integer values that may arrive as big-integer decimal strings.
+function integerSubtract(minuend, subtrahend) {
+  return (BigInt(minuend) - BigInt(subtrahend)).toString();
+}
+
 async function api(path, options = {}) {
-  const response = await fetch(path, {
+  // Ask the API to encode integers beyond the JavaScript safe range as
+  // decimal strings so values above Number.MAX_SAFE_INTEGER survive intact.
+  const url = path.startsWith("/api/")
+    ? `${path}${path.includes("?") ? "&" : "?"}bigint=string`
+    : path;
+  const response = await fetch(url, {
     ...options,
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   });
@@ -204,7 +235,7 @@ function renderBook(book) {
   const bestAsk = currentState.stats.best_ask;
   $("book-spread").textContent =
     bestBid != null && bestAsk != null
-      ? `最优买 ${bestBid} · 最优卖 ${bestAsk} · 价差 ${bestAsk - bestBid}`
+      ? `最优买 ${bestBid} · 最优卖 ${bestAsk} · 价差 ${integerSubtract(bestAsk, bestBid)}`
       : "盘口暂无双边报价";
 }
 
@@ -373,22 +404,29 @@ function bindEvents() {
     clearFormAlerts();
 
     const orderType = $("order-type").value;
-    const payload = {
-      side: $("side").value,
-      order_type: orderType,
-      price: Number($("price").value),
-      quantity: Number($("quantity").value),
-    };
-
-    if (orderType === "iceberg") {
-      payload.display_quantity = Number($("display-quantity").value);
-    }
-
-    const clientOrderId = $("client-order-id").value.trim();
-    if (clientOrderId) payload.client_order_id = clientOrderId;
 
     $("submit-btn").disabled = true;
     try {
+      // Build the payload inside try/catch so BigInt/positive-integer
+      // validation failures surface as in-form errors instead of unhandled
+      // rejections.
+      const payload = {
+        side: $("side").value,
+        order_type: orderType,
+        price: readPositiveInteger($("price"), "价格"),
+        quantity: readPositiveInteger($("quantity"), "数量"),
+      };
+
+      if (orderType === "iceberg") {
+        payload.display_quantity = readPositiveInteger($("display-quantity"), "单次展示量");
+        if (BigInt(payload.display_quantity) > BigInt(payload.quantity)) {
+          throw new Error("单次展示量不能大于订单总数量");
+        }
+      }
+
+      const clientOrderId = $("client-order-id").value.trim();
+      if (clientOrderId) payload.client_order_id = clientOrderId;
+
       const result = await api("/api/orders", { method: "POST", body: JSON.stringify(payload) });
       currentState = result.state;
       renderAll();

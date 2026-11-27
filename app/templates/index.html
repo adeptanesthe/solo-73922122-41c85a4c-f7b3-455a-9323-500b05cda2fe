@@ -54,17 +54,17 @@
             <div class="field-grid">
               <label class="field">
                 <span>价格（正整数）</span>
-                <input id="price" name="price" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 100" required />
+                <input id="price" name="price" type="text" inputmode="numeric" pattern="[0-9]+" placeholder="例如 100" required />
               </label>
               <label class="field">
                 <span>总数量（正整数）</span>
-                <input id="quantity" name="quantity" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 30" required />
+                <input id="quantity" name="quantity" type="text" inputmode="numeric" pattern="[0-9]+" placeholder="例如 30" required />
               </label>
             </div>
 
             <div id="display-field" class="field hidden">
               <span>单次展示量（正整数，≤ 总量）</span>
-              <input id="display-quantity" name="display_quantity" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 10" />
+              <input id="display-quantity" name="display_quantity" type="text" inputmode="numeric" pattern="[0-9]+" placeholder="例如 10" />
               <small>展示份额耗尽后补一份，并转到同价队列尾部。</small>
             </div>
 
